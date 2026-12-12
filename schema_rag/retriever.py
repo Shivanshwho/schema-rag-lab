@@ -1,203 +1,121 @@
-"""
-retriever.py
-
-Embeds SchemaChunks into Qdrant and retrieves the most relevant tables/columns
-for a given natural language question.
-
-Design decisions:
-  - We embed the full `embedding_text` (table + all columns + samples).
-    This gives the vector enough signal to match "what were sales last month"
-    to a table called `transactions` with a column `amount` and samples like [142.5, 89.0].
-
-  - We use Cohere embed-v4 on the free tier (1K req/mo personal use).
-    Fallback: if no Cohere key, we use a local sentence-transformers model.
-
-  - Retrieval returns top-k SchemaChunks with their full payloads.
-    The Planner agent uses these to build the query plan.
-
-  - We store one vector per TABLE (not per column). This keeps the index
-    small and avoids splitting context the planner needs together.
-"""
+"""Lexical retrieval, rank fusion, and a fixed-budget foreign-key experiment."""
 
 from __future__ import annotations
 
-import os
-import uuid
-from typing import Any
+import math
+import re
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import cached_property
 
-from dotenv import load_dotenv
-from qdrant_client import QdrantClient
-from qdrant_client.models import (
-    Distance,
-    PointStruct,
-    VectorParams,
+from .schema_extractor import SchemaChunk
+
+LEXICAL = ("names", "bm25")
+VECTOR = ("dense", "hybrid", "bridge")
+STOP_WORDS = set(
+    "a an and are as at be by did do does each for from had has have how in is it me of "
+    "on or our per show than that the their there this to us was were what which who with".split()
 )
 
-from app.ingestion.schema_extractor import SchemaChunk
 
-load_dotenv()
-
-COLLECTION_NAME = "bi_schema"
-VECTOR_DIM = 1024       # Cohere embed-v4 dimension
-TOP_K_DEFAULT = 4       # how many tables to retrieve per query
-
-
-# ── Embedding helper ──────────────────────────────────────────────────────────
-
-def _embed(texts: list[str]) -> list[list[float]]:
-    """
-    Embed a list of texts. Uses Cohere if key is set, otherwise falls back
-    to a local sentence-transformers model (slower but free with no limits).
-    """
-    cohere_key = os.getenv("COHERE_API_KEY")
-
-    if cohere_key:
-        import cohere
-        co = cohere.ClientV2(cohere_key)
-        response = co.embed(
-            texts=texts,
-            model="embed-v4.0",
-            input_type="search_document",
-            embedding_types=["float"],
-        )
-        return response.embeddings.float
-
-    else:
-        # Local fallback — good for dev, no API key needed
-        # pip install sentence-transformers
-        from sentence_transformers import SentenceTransformer
-        model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-        vecs = model.encode(texts, normalize_embeddings=True)
-        return vecs.tolist()
+@dataclass(frozen=True)
+class Hit:
+    table: str
+    score: float | None
+    reason: str = ""
 
 
-def _embed_query(text: str) -> list[float]:
-    """Single query embedding — input_type differs from document embedding."""
-    cohere_key = os.getenv("COHERE_API_KEY")
-
-    if cohere_key:
-        import cohere
-        co = cohere.ClientV2(cohere_key)
-        response = co.embed(
-            texts=[text],
-            model="embed-v4.0",
-            input_type="search_query",
-            embedding_types=["float"],
-        )
-        return response.embeddings.float[0]
-    else:
-        from sentence_transformers import SentenceTransformer
-        model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-        vec = model.encode([text], normalize_embeddings=True)
-        return vec[0].tolist()
+def tokens(text: str) -> list[str]:
+    words = re.findall(r"[^\W_]+", text.casefold())
+    return [
+        word[:-1]
+        if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us"))
+        else word
+        for word in words
+        if word not in STOP_WORDS
+    ]
 
 
-# ── Qdrant client ─────────────────────────────────────────────────────────────
+class BM25:
+    """Okapi BM25 with positive IDF. Leave zero-overlap tables out of the result."""
 
-def _get_qdrant() -> QdrantClient:
-    """
-    Returns a Qdrant client.
-    - QDRANT_URL + QDRANT_API_KEY → Qdrant cloud free tier
-    - Neither set → local in-memory (good for testing)
-    """
-    url = os.getenv("QDRANT_URL")
-    api_key = os.getenv("QDRANT_API_KEY")
+    def __init__(self, chunks: Sequence[SchemaChunk], *, enriched: bool):
+        self.docs = {
+            chunk.table_name: Counter(tokens(chunk.to_embedding_text(enriched=enriched)))
+            for chunk in chunks
+        }
+        self.avg_len = sum(doc.total() for doc in self.docs.values()) / len(self.docs) or 1
+        df = Counter(term for doc in self.docs.values() for term in doc)
+        self.idf = {
+            term: math.log(1 + (len(self.docs) - count + 0.5) / (count + 0.5))
+            for term, count in df.items()
+        }
 
-    if url:
-        return QdrantClient(url=url, api_key=api_key)
-    else:
-        # In-memory — resets on restart, useful during dev
-        return QdrantClient(":memory:")
+    def rank(self, question: str) -> list[Hit]:
+        k1, b = 1.5, 0.75
+        terms = sorted(set(tokens(question)))
+        hits = []
+        for name, doc in self.docs.items():
+            matches = [term for term in terms if term in doc]
+            if not matches:
+                continue
+            normalizer = k1 * (1 - b + b * doc.total() / self.avg_len)
+            score = sum(self.idf[t] * doc[t] * (k1 + 1) / (doc[t] + normalizer) for t in matches)
+            hits.append(Hit(name, score, "matched " + ", ".join(matches)))
+        return sorted(hits, key=lambda h: (-h.score, h.table))
 
 
-# ── SchemaStore ───────────────────────────────────────────────────────────────
+def fuse(*rankings: Sequence[Hit], constant: int = 60) -> list[Hit]:
+    """Reciprocal rank fusion. Raw cosine and BM25 scores have different scales."""
+    scores = defaultdict(float)
+    for ranking in rankings:
+        for rank, hit in enumerate(ranking, start=1):
+            scores[hit.table] += 1 / (constant + rank)
+    return [Hit(name, scores[name]) for name in sorted(scores, key=lambda n: (-scores[n], n))]
+
 
 class SchemaStore:
-    """
-    Manages the Qdrant collection for schema embeddings.
+    def __init__(self, chunks: Sequence[SchemaChunk]):
+        self.tables = {c.table_name: c for c in chunks}
+        if not chunks or len(self.tables) != len(chunks):
+            raise ValueError("Supply at least one table and use unique table names.")
+        self.lexical = {m: BM25(chunks, enriched=m == "bm25") for m in LEXICAL}
+        self.neighbors = defaultdict(set)
+        for chunk in chunks:
+            for fk in chunk.relationships:
+                self.neighbors[fk.table].add(fk.target)
+                self.neighbors[fk.target].add(fk.table)
 
-    Usage:
-        store = SchemaStore()
-        store.upsert(chunks)               # after file upload / DB connect
-        results = store.retrieve("what were total sales by region last quarter?")
-    """
+    @cached_property
+    def dense(self):
+        from .vectors import DenseIndex
 
-    def __init__(self):
-        self.client = _get_qdrant()
-        self._ensure_collection()
+        return DenseIndex(list(self.tables.values()))
 
-    def _ensure_collection(self):
-        """Create collection if it doesn't exist yet."""
-        existing = [c.name for c in self.client.get_collections().collections]
-        if COLLECTION_NAME not in existing:
-            self.client.create_collection(
-                collection_name=COLLECTION_NAME,
-                vectors_config=VectorParams(
-                    size=VECTOR_DIM,
-                    distance=Distance.COSINE,
-                ),
-            )
+    def _bridge(self, hits: list[Hit]) -> list[Hit]:
+        # Spend the final slot only if there is an unambiguous two-hop path.
+        if len(hits) < 3:
+            return hits
+        a, b = hits[0].table, hits[1].table
+        common = self.neighbors[a] & self.neighbors[b]
+        if b in self.neighbors[a] or len(common) != 1:
+            return hits
+        via = next(iter(common))
+        if via not in self.tables or any(h.table == via for h in hits):
+            return hits
+        return [*hits[:-1], Hit(via, None, f"connects {a} and {b}")]
 
-    def upsert(self, chunks: list[SchemaChunk]) -> int:
-        """
-        Embed and store schema chunks. Idempotent — upserting the same
-        table twice updates the existing vector (keyed on table_name).
-        Returns number of chunks stored.
-        """
-        if not chunks:
-            return 0
-
-        texts = [c.to_embedding_text() for c in chunks]
-        vectors = _embed(texts)
-
-        points = [
-            PointStruct(
-                # Deterministic ID so re-uploading the same file updates, not duplicates
-                id=str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{c.source_name}:{c.table_name}")),
-                vector=vec,
-                payload=c.to_payload(),
-            )
-            for c, vec in zip(chunks, vectors)
-        ]
-
-        self.client.upsert(collection_name=COLLECTION_NAME, points=points)
-        return len(points)
-
-    def retrieve(
-        self,
-        question: str,
-        top_k: int = TOP_K_DEFAULT,
-        score_threshold: float = 0.35,
-    ) -> list[dict[str, Any]]:
-        """
-        Retrieve the most relevant schema chunks for a natural language question.
-
-        Returns a list of payload dicts, sorted by relevance score (highest first).
-        Each dict has: source_name, table_name, columns, relationships, score.
-
-        score_threshold: chunks below this cosine similarity are dropped.
-        0.35 is conservative — tune upward if you're getting noisy retrieval.
-        """
-        query_vec = _embed_query(question)
-
-        results = self.client.search(
-            collection_name=COLLECTION_NAME,
-            query_vector=query_vec,
-            limit=top_k,
-            score_threshold=score_threshold,
-            with_payload=True,
-        )
-
-        return [
-            {**hit.payload, "relevance_score": round(hit.score, 4)}
-            for hit in results
-        ]
-
-    def clear(self):
-        """Wipe all schema embeddings — useful when user uploads a new dataset."""
-        self.client.delete_collection(COLLECTION_NAME)
-        self._ensure_collection()
-
-    def count(self) -> int:
-        """Number of schema chunks stored."""
-        return self.client.count(collection_name=COLLECTION_NAME).count
+    def retrieve(self, question: str, method: str = "bm25", k: int = 3) -> list[Hit]:
+        question = question.strip()
+        if k < 1 or not question:
+            raise ValueError("Provide a question and a positive table budget.")
+        if method in self.lexical:
+            return self.lexical[method].rank(question)[:k]
+        if method not in VECTOR:
+            raise ValueError(f"Unknown method: {method}")
+        semantic = self.dense.rank(question)
+        if method == "dense":
+            return list(semantic[:k])
+        fused = fuse(self.lexical["bm25"].rank(question), semantic)[:k]
+        return self._bridge(fused) if method == "bridge" else fused

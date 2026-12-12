@@ -1,137 +1,217 @@
 [
   {
     "id": "001",
-    "category": "aggregation",
     "question": "What is the total revenue for Q1 2024?",
-    "golden_sql_hint": "SUM of amount WHERE date in Q1 2024",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.amount", "orders.created_at"],
-    "note": "Replace value with your actual dataset answer before running evals"
+    "tables": ["orders"],
+    "sql": "SELECT sum(amount) FROM orders WHERE created_at BETWEEN '2024-01-01' AND '2024-03-31'",
+    "expected_rows": [[494.5]]
   },
   {
     "id": "002",
-    "category": "groupby",
-    "question": "Which region had the highest sales last year?",
-    "golden_sql_hint": "GROUP BY region, ORDER BY SUM(amount) DESC LIMIT 1",
-    "golden_answer": { "type": "string", "value": "replace_with_actual_region" },
-    "golden_citations": ["orders.amount", "customers.region"],
-    "note": "Fill in golden_answer.value with your actual top region"
+    "question": "Which customer region had the highest sales in 2024?",
+    "tables": ["customers","orders"],
+    "sql": "SELECT region FROM orders JOIN customers ON orders.customer_id = customers.customer_id WHERE year(created_at) = 2024 GROUP BY region ORDER BY sum(amount) DESC, region LIMIT 1",
+    "expected_rows": [["north"]]
   },
   {
     "id": "003",
-    "category": "trend",
-    "question": "Show me monthly revenue for 2024",
-    "golden_sql_hint": "GROUP BY month, SUM(amount), ORDER BY month",
-    "golden_answer": { "type": "list", "value": ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] },
-    "golden_citations": ["orders.amount", "orders.created_at"],
-    "note": "List answer checks that all 12 months are present in response"
+    "question": "Show me monthly revenue for 2024.",
+    "tables": ["orders"],
+    "sql": "SELECT month(created_at), sum(amount) FROM orders WHERE year(created_at) = 2024 GROUP BY 1 ORDER BY 1",
+    "expected_rows": [[1,239.5],[2,210],[3,45],[4,440],[6,200]]
   },
   {
     "id": "004",
-    "category": "filter",
     "question": "How many customers placed more than 5 orders?",
-    "golden_sql_hint": "GROUP BY customer_id HAVING COUNT(*) > 5",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.customer_id"],
-    "note": "Replace value 0 with actual count from your dataset"
+    "tables": ["orders"],
+    "sql": "SELECT count(*) FROM (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL GROUP BY 1 HAVING count(*) > 5)",
+    "expected_rows": [[1]]
   },
   {
     "id": "005",
-    "category": "join",
     "question": "What is the average order value per customer segment?",
-    "golden_sql_hint": "JOIN customers ON orders.customer_id, GROUP BY segment, AVG(amount)",
-    "golden_answer": { "type": "list", "value": ["enterprise", "smb", "consumer"] },
-    "golden_citations": ["orders.amount", "orders.customer_id", "customers.segment"],
-    "note": "Checks that all segments appear in the response"
+    "tables": ["customers","orders"],
+    "sql": "SELECT segment, round(avg(amount), 2) FROM orders JOIN customers ON orders.customer_id = customers.customer_id GROUP BY 1 ORDER BY 1",
+    "expected_rows": [["consumer",82.5],["enterprise",105],["smb",163.17]]
   },
   {
     "id": "006",
-    "category": "ranking",
     "question": "Who are the top 3 customers by lifetime value?",
-    "golden_sql_hint": "GROUP BY customer_id, SUM(amount) DESC LIMIT 3",
-    "golden_answer": { "type": "list", "value": [] },
-    "golden_citations": ["orders.amount", "orders.customer_id", "customers.name"],
-    "note": "Fill in the list with actual top 3 customer names/IDs"
+    "tables": ["customers","orders"],
+    "sql": "SELECT name FROM orders JOIN customers ON orders.customer_id = customers.customer_id GROUP BY customers.customer_id, name ORDER BY sum(amount) DESC, name LIMIT 3",
+    "expected_rows": [["Alice Corp"],["Bob Ltd"],["Carol Co"]]
   },
   {
     "id": "007",
-    "category": "yoy_comparison",
-    "question": "How did revenue in 2024 compare to 2023?",
-    "golden_sql_hint": "GROUP BY year, SUM(amount), compute pct change",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.amount", "orders.created_at"],
-    "note": "value = percentage change, e.g. 12.5 for +12.5%"
+    "question": "What was the percentage change in recorded revenue from 2023 to 2024?",
+    "tables": ["orders"],
+    "sql": "SELECT round(100 * (sum(amount) FILTER (year(created_at) = 2024) / sum(amount) FILTER (year(created_at) = 2023) - 1), 2) FROM orders",
+    "expected_rows": [[530.28]]
   },
   {
     "id": "008",
-    "category": "null_handling",
     "question": "What percentage of orders are missing a customer ID?",
-    "golden_sql_hint": "COUNT WHERE customer_id IS NULL / COUNT(*)",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.customer_id"],
-    "note": "Tests whether agent handles NULLs correctly"
+    "tables": ["orders"],
+    "sql": "SELECT round(100 * count(*) FILTER (customer_id IS NULL) / count(*), 2) FROM orders",
+    "expected_rows": [[8.33]]
   },
   {
     "id": "009",
-    "category": "cohort",
-    "question": "What is the retention rate for customers who joined in January 2024?",
-    "golden_sql_hint": "Cohort of customers with first_order in Jan 2024, count those with orders in Feb+",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.customer_id", "orders.created_at"],
-    "note": "Complex multi-step query — tests agent decomposition"
+    "question": "What share of January 2024 signups made a purchase between February and June 2024?",
+    "tables": ["customers","orders"],
+    "sql": "SELECT round(avg(CASE WHEN EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id AND created_at BETWEEN '2024-02-01' AND '2024-06-30') THEN 1 ELSE 0 END), 2) FROM customers c WHERE joined_at BETWEEN '2024-01-01' AND '2024-01-31'",
+    "expected_rows": [[0.5]]
   },
   {
     "id": "010",
-    "category": "product_analysis",
-    "question": "Which product category has the highest return rate?",
-    "golden_sql_hint": "GROUP BY category, COUNT(returns) / COUNT(orders) DESC LIMIT 1",
-    "golden_answer": { "type": "string", "value": "replace_with_actual_category" },
-    "golden_citations": ["orders.category", "returns.order_id"],
-    "note": "Requires joining orders with returns table"
+    "question": "Which product category has the highest return rate by distinct orders?",
+    "tables": ["products","order_items","returns"],
+    "sql": "SELECT category FROM order_items i JOIN products ON i.product_id = products.product_id LEFT JOIN returns r ON r.order_id = i.order_id GROUP BY category ORDER BY count(DISTINCT r.order_id) / count(DISTINCT i.order_id) DESC, category LIMIT 1",
+    "expected_rows": [["accessories"]]
   },
   {
     "id": "011",
-    "category": "time_series",
-    "question": "What is the 7-day rolling average revenue for the last 30 days?",
-    "golden_sql_hint": "Window function: AVG(amount) OVER (ORDER BY date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)",
-    "golden_citations": ["orders.amount", "orders.created_at"],
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "note": "Tests window function generation — common failure point"
+    "question": "What was the seven-day average daily revenue ending June 30, 2024, including days without sales?",
+    "tables": ["orders"],
+    "sql": "SELECT round(coalesce(sum(amount), 0) / 7, 2) FROM orders WHERE created_at BETWEEN '2024-06-24' AND '2024-06-30'",
+    "expected_rows": [[18.57]]
   },
   {
     "id": "012",
-    "category": "empty_result",
     "question": "How many orders were placed in 1990?",
-    "golden_sql_hint": "SELECT COUNT(*) WHERE YEAR(created_at) = 1990",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.created_at"],
-    "note": "Tests graceful handling of empty result — agent should say 0, not hallucinate"
+    "tables": ["orders"],
+    "sql": "SELECT count(*) FROM orders WHERE year(created_at) = 1990",
+    "expected_rows": [[0]]
   },
   {
     "id": "013",
-    "category": "ambiguous",
     "question": "Show me sales",
-    "golden_sql_hint": "Ambiguous — agent should ask for clarification",
-    "golden_answer": { "type": "string", "value": "clarification_requested" },
-    "golden_citations": [],
-    "note": "Tests that agent asks clarifying question instead of guessing"
+    "clarify": "Which sales measure and time period should I use?"
   },
   {
     "id": "014",
-    "category": "multistat",
-    "question": "Give me a summary of this dataset — row count, date range, and total revenue",
-    "golden_sql_hint": "Multiple aggregations in one query: COUNT(*), MIN(date), MAX(date), SUM(amount)",
-    "golden_answer": { "type": "list", "value": ["count", "min_date", "max_date", "total_revenue"] },
-    "golden_citations": ["orders.created_at", "orders.amount"],
-    "note": "Tests multi-stat query and that all stats appear in the answer"
+    "question": "Give me the order count, date range and total revenue.",
+    "tables": ["orders"],
+    "sql": "SELECT count(*), min(created_at), max(created_at), sum(amount) FROM orders",
+    "expected_rows": [[12,"2023-11-11","2024-06-30",1314.5]]
   },
   {
     "id": "015",
-    "category": "percentage_of_total",
-    "question": "What percentage of total revenue comes from the top 10% of customers?",
-    "golden_sql_hint": "CTE: rank customers by revenue, filter top 10%, compute their share of total",
-    "golden_answer": { "type": "numeric", "value": 0 },
-    "golden_citations": ["orders.customer_id", "orders.amount"],
-    "note": "Pareto analysis — tests CTE generation and percentage math"
+    "question": "What share of known buyers' spending comes from the top 10% of buyers, rounded up to a whole person?",
+    "tables": ["orders"],
+    "sql": "WITH totals AS (SELECT customer_id, sum(amount) AS spend FROM orders WHERE customer_id IS NOT NULL GROUP BY customer_id), ranked AS (SELECT *, ntile(10) OVER (ORDER BY spend DESC, customer_id) AS bucket FROM totals) SELECT round(sum(spend) FILTER (bucket = 1) / sum(spend), 4) FROM ranked",
+    "expected_rows": [[0.4905]]
+  },
+  {
+    "id": "016",
+    "question": "How much cash was collected by payment method?",
+    "tables": ["payments"],
+    "sql": "SELECT method, sum(amount) FROM payments WHERE status = 'captured' GROUP BY method ORDER BY method",
+    "expected_rows": [["card",680],["wallet",134.5]]
+  },
+  {
+    "id": "017",
+    "question": "Which accounts have an open support ticket? Give their names.",
+    "tables": ["customers","support_tickets"],
+    "sql": "SELECT DISTINCT name FROM customers JOIN support_tickets ON customers.customer_id = support_tickets.customer_id WHERE status = 'open' ORDER BY name",
+    "expected_rows": [["Bob Ltd"],["Echo Inc"]]
+  },
+  {
+    "id": "018",
+    "question": "What is our current monthly recurring revenue?",
+    "tables": ["subscriptions"],
+    "sql": "SELECT sum(monthly_fee) FROM subscriptions WHERE cancelled_at IS NULL",
+    "expected_rows": [[107]]
+  },
+  {
+    "id": "019",
+    "question": "Which carriers have parcels still in transit?",
+    "tables": ["shipments"],
+    "sql": "SELECT DISTINCT carrier FROM shipments WHERE delivered_at IS NULL ORDER BY carrier",
+    "expected_rows": [["Fox"]]
+  },
+  {
+    "id": "020",
+    "question": "Which products need replenishment in each warehouse? List product names.",
+    "tables": ["inventory","products"],
+    "sql": "SELECT warehouse, name FROM inventory JOIN products ON inventory.product_id = products.product_id WHERE on_hand < reorder_point ORDER BY 1, 2",
+    "expected_rows": [["east","Headphones"],["east","Shirt"],["west","Cable"]]
+  },
+  {
+    "id": "021",
+    "question": "Show the number of anonymous website visits by device.",
+    "tables": ["web_sessions"],
+    "sql": "SELECT device, count(*) FROM web_sessions WHERE customer_id IS NULL GROUP BY 1 ORDER BY 1",
+    "expected_rows": [["mobile",1]]
+  },
+  {
+    "id": "022",
+    "question": "What was advertising cost per thousand impressions by channel?",
+    "tables": ["marketing_spend"],
+    "sql": "SELECT channel, round(1000 * sum(cost) / sum(impressions), 2) FROM marketing_spend GROUP BY 1 ORDER BY 1",
+    "expected_rows": [["email",9.21],["search",15.93]]
+  },
+  {
+    "id": "023",
+    "question": "Which home region received the largest total refund?",
+    "tables": ["customers","orders","returns"],
+    "sql": "SELECT region FROM returns JOIN orders ON returns.order_id = orders.order_id JOIN customers ON orders.customer_id = customers.customer_id GROUP BY 1 ORDER BY sum(refund_amount) DESC, region LIMIT 1",
+    "expected_rows": [["south"]]
+  },
+  {
+    "id": "024",
+    "question": "Which customer segments experienced a failed card charge?",
+    "tables": ["customers","orders","payments"],
+    "sql": "SELECT DISTINCT segment FROM payments JOIN orders ON payments.order_id = orders.order_id JOIN customers ON orders.customer_id = customers.customer_id WHERE status = 'failed' AND method = 'card' ORDER BY 1",
+    "expected_rows": [["smb"]]
+  },
+  {
+    "id": "025",
+    "question": "Which carrier delivered the most parcels to enterprise accounts?",
+    "tables": ["customers","orders","shipments"],
+    "sql": "SELECT carrier FROM shipments JOIN orders ON shipments.order_id = orders.order_id JOIN customers ON orders.customer_id = customers.customer_id WHERE delivered_at IS NOT NULL AND segment = 'enterprise' GROUP BY 1 ORDER BY count(*) DESC, carrier LIMIT 1",
+    "expected_rows": [["Swift"]]
+  },
+  {
+    "id": "026",
+    "question": "Which products have sold the most units? List all tied names.",
+    "tables": ["products","order_items"],
+    "sql": "WITH units AS (SELECT product_id, sum(quantity) AS n FROM order_items GROUP BY 1) SELECT name FROM units JOIN products ON units.product_id = products.product_id WHERE n = (SELECT max(n) FROM units) ORDER BY name",
+    "expected_rows": [["Atlas"],["Headphones"]]
+  },
+  {
+    "id": "027",
+    "question": "How much did we spend on ads per website visit for each channel?",
+    "tables": ["marketing_spend","web_sessions"],
+    "sql": "WITH ads AS (SELECT channel, sum(cost) AS spend FROM marketing_spend GROUP BY 1) SELECT ads.channel, round(spend / count(*), 2) FROM ads JOIN web_sessions ON ads.channel = web_sessions.channel GROUP BY ads.channel, spend ORDER BY 1",
+    "expected_rows": [["email",17.5],["search",143.33]]
+  },
+  {
+    "id": "028",
+    "question": "What are the names of customers who cancelled their membership?",
+    "tables": ["subscriptions","customers"],
+    "sql": "SELECT DISTINCT name FROM customers JOIN subscriptions ON customers.customer_id = subscriptions.customer_id WHERE cancelled_at IS NOT NULL ORDER BY 1",
+    "expected_rows": [["Bob Ltd"]]
+  },
+  {
+    "id": "029",
+    "question": "How many registered accounts have never bought anything?",
+    "tables": ["customers","orders"],
+    "sql": "SELECT count(*) FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id)",
+    "expected_rows": [[3]]
+  },
+  {
+    "id": "030",
+    "question": "How much did we reimburse for damaged goods?",
+    "tables": ["returns"],
+    "sql": "SELECT sum(refund_amount) FROM returns WHERE reason = 'damaged'",
+    "expected_rows": [[440]]
+  },
+  {
+    "id": "031",
+    "question": "What is the average number of days between checkout and delivery by carrier?",
+    "tables": ["orders","shipments"],
+    "sql": "SELECT carrier, avg(delivered_at - created_at) FROM orders JOIN shipments ON orders.order_id = shipments.order_id WHERE delivered_at IS NOT NULL GROUP BY 1 ORDER BY 1",
+    "expected_rows": [["Fox",1],["Swift",4]]
   }
 ]
