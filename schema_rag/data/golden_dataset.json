@@ -1,0 +1,137 @@
+[
+  {
+    "id": "001",
+    "category": "aggregation",
+    "question": "What is the total revenue for Q1 2024?",
+    "golden_sql_hint": "SUM of amount WHERE date in Q1 2024",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.amount", "orders.created_at"],
+    "note": "Replace value with your actual dataset answer before running evals"
+  },
+  {
+    "id": "002",
+    "category": "groupby",
+    "question": "Which region had the highest sales last year?",
+    "golden_sql_hint": "GROUP BY region, ORDER BY SUM(amount) DESC LIMIT 1",
+    "golden_answer": { "type": "string", "value": "replace_with_actual_region" },
+    "golden_citations": ["orders.amount", "customers.region"],
+    "note": "Fill in golden_answer.value with your actual top region"
+  },
+  {
+    "id": "003",
+    "category": "trend",
+    "question": "Show me monthly revenue for 2024",
+    "golden_sql_hint": "GROUP BY month, SUM(amount), ORDER BY month",
+    "golden_answer": { "type": "list", "value": ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] },
+    "golden_citations": ["orders.amount", "orders.created_at"],
+    "note": "List answer checks that all 12 months are present in response"
+  },
+  {
+    "id": "004",
+    "category": "filter",
+    "question": "How many customers placed more than 5 orders?",
+    "golden_sql_hint": "GROUP BY customer_id HAVING COUNT(*) > 5",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.customer_id"],
+    "note": "Replace value 0 with actual count from your dataset"
+  },
+  {
+    "id": "005",
+    "category": "join",
+    "question": "What is the average order value per customer segment?",
+    "golden_sql_hint": "JOIN customers ON orders.customer_id, GROUP BY segment, AVG(amount)",
+    "golden_answer": { "type": "list", "value": ["enterprise", "smb", "consumer"] },
+    "golden_citations": ["orders.amount", "orders.customer_id", "customers.segment"],
+    "note": "Checks that all segments appear in the response"
+  },
+  {
+    "id": "006",
+    "category": "ranking",
+    "question": "Who are the top 3 customers by lifetime value?",
+    "golden_sql_hint": "GROUP BY customer_id, SUM(amount) DESC LIMIT 3",
+    "golden_answer": { "type": "list", "value": [] },
+    "golden_citations": ["orders.amount", "orders.customer_id", "customers.name"],
+    "note": "Fill in the list with actual top 3 customer names/IDs"
+  },
+  {
+    "id": "007",
+    "category": "yoy_comparison",
+    "question": "How did revenue in 2024 compare to 2023?",
+    "golden_sql_hint": "GROUP BY year, SUM(amount), compute pct change",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.amount", "orders.created_at"],
+    "note": "value = percentage change, e.g. 12.5 for +12.5%"
+  },
+  {
+    "id": "008",
+    "category": "null_handling",
+    "question": "What percentage of orders are missing a customer ID?",
+    "golden_sql_hint": "COUNT WHERE customer_id IS NULL / COUNT(*)",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.customer_id"],
+    "note": "Tests whether agent handles NULLs correctly"
+  },
+  {
+    "id": "009",
+    "category": "cohort",
+    "question": "What is the retention rate for customers who joined in January 2024?",
+    "golden_sql_hint": "Cohort of customers with first_order in Jan 2024, count those with orders in Feb+",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.customer_id", "orders.created_at"],
+    "note": "Complex multi-step query — tests agent decomposition"
+  },
+  {
+    "id": "010",
+    "category": "product_analysis",
+    "question": "Which product category has the highest return rate?",
+    "golden_sql_hint": "GROUP BY category, COUNT(returns) / COUNT(orders) DESC LIMIT 1",
+    "golden_answer": { "type": "string", "value": "replace_with_actual_category" },
+    "golden_citations": ["orders.category", "returns.order_id"],
+    "note": "Requires joining orders with returns table"
+  },
+  {
+    "id": "011",
+    "category": "time_series",
+    "question": "What is the 7-day rolling average revenue for the last 30 days?",
+    "golden_sql_hint": "Window function: AVG(amount) OVER (ORDER BY date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)",
+    "golden_citations": ["orders.amount", "orders.created_at"],
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "note": "Tests window function generation — common failure point"
+  },
+  {
+    "id": "012",
+    "category": "empty_result",
+    "question": "How many orders were placed in 1990?",
+    "golden_sql_hint": "SELECT COUNT(*) WHERE YEAR(created_at) = 1990",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.created_at"],
+    "note": "Tests graceful handling of empty result — agent should say 0, not hallucinate"
+  },
+  {
+    "id": "013",
+    "category": "ambiguous",
+    "question": "Show me sales",
+    "golden_sql_hint": "Ambiguous — agent should ask for clarification",
+    "golden_answer": { "type": "string", "value": "clarification_requested" },
+    "golden_citations": [],
+    "note": "Tests that agent asks clarifying question instead of guessing"
+  },
+  {
+    "id": "014",
+    "category": "multistat",
+    "question": "Give me a summary of this dataset — row count, date range, and total revenue",
+    "golden_sql_hint": "Multiple aggregations in one query: COUNT(*), MIN(date), MAX(date), SUM(amount)",
+    "golden_answer": { "type": "list", "value": ["count", "min_date", "max_date", "total_revenue"] },
+    "golden_citations": ["orders.created_at", "orders.amount"],
+    "note": "Tests multi-stat query and that all stats appear in the answer"
+  },
+  {
+    "id": "015",
+    "category": "percentage_of_total",
+    "question": "What percentage of total revenue comes from the top 10% of customers?",
+    "golden_sql_hint": "CTE: rank customers by revenue, filter top 10%, compute their share of total",
+    "golden_answer": { "type": "numeric", "value": 0 },
+    "golden_citations": ["orders.customer_id", "orders.amount"],
+    "note": "Pareto analysis — tests CTE generation and percentage math"
+  }
+]
